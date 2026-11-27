@@ -235,11 +235,22 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
     priority: t.priority, deadline: isoToInput(t.deadline), hours: t.hours, description: t.description, location: t.location || '',
     comment: t.comment || '', price: t.price ?? '', salary: t.salary ?? '', seq: t.seq,
   });
+  const catalog = useLoad(() => api.get('/work-types'));
+  const [workId,setWorkId] = useState(t.work_type_id || null);
+  const [copyCatalog,setCopyCatalog] = useState(false);
+  const [beforeCopy,setBeforeCopy] = useState(null);
+  const [saving,setSaving] = useState(false);
+  const canLink=canPlan && t.status==='planned' && !t.started_at && !t.elapsed_minutes && !t.actual_hours;
+  const selectedWork=(catalog.data||[]).find(w=>w.id===workId);
+  const permitted=workId ? (selectedWork?.eligibility?.employees||[]).map(e=>e.id) : employees.filter(e=>e.active&&e.general_access&&!e.is_external).map(e=>e.id);
+  const selectWork=id=>{if(copyCatalog&&beforeCopy)setF(f=>({...f,...beforeCopy}));setWorkId(id);setCopyCatalog(false);setBeforeCopy(null);};
+  const toggleCopy=checked=>{setCopyCatalog(checked);if(checked&&selectedWork){setBeforeCopy({hours:f.hours,price:f.price,salary:f.salary});setF(f=>({...f,hours:selectedWork.hours,price:selectedWork.price??'',salary:selectedWork.salary??''}));}else if(beforeCopy){setF(f=>({...f,...beforeCopy}));setBeforeCopy(null);}};
   const [emp, setEmp] = useState(t.employee_id);
   const [start, setStart] = useState(isoToInput(t.start_at));
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
-  const save = () => {
+  const save = async () => {
     const patch = {};
+    if(canLink&&workId&&workId!==t.work_type_id){patch.work_type_id=workId;patch.use_catalog_values=copyCatalog;patch.version=t.updated_at;}
     if (Number(f.priority) !== t.priority) patch.priority = Number(f.priority);
     if (inputToIso(f.deadline) !== t.deadline) patch.deadline = inputToIso(f.deadline);
     if (Number(f.hours) !== t.hours) patch.hours = Number(f.hours);
@@ -252,8 +263,8 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
     if (canReassign && emp !== t.employee_id) patch.employee_id = emp;
     if (canReassign && start && inputToIso(start) !== t.start_at) patch.start_at = inputToIso(start);
     if (!Object.keys(patch).length) return onClose();
-    onSave(patch);
-    onClose();
+    setSaving(true);
+    try{const result=await onSave(patch);if(result)onClose();}finally{setSaving(false);}
   };
   return (
     <Modal title={t.description} onClose={onClose} wide footer={<>
@@ -263,7 +274,7 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
       {canStatus && ['planned', 'paused'].includes(t.status) && <Button variant="ghost" onClick={() => { onStatus('cancelled'); onClose(); }}>Отменить работу</Button>}
       {canStatus && t.status === 'done' && <Button onClick={() => { onStatus('in_progress'); onClose(); }}>Вернуть в работу</Button>}
       <Button onClick={onClose}>Закрыть</Button>
-      {(editable || canReassign) && <Button variant="primary" onClick={save}>Сохранить</Button>}
+      {(editable || canReassign) && <Button variant="primary" loading={saving} onClick={save}>Сохранить</Button>}
     </>}>
       <div className="row gap-s wrap" style={{ marginBottom: 12 }}>
         <Badge tone={TASK_STATUS[t.status].tone}>{TASK_STATUS[t.status].label}</Badge>
@@ -272,6 +283,17 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
         <span className="muted small">{VEH[t.vehicle_type]} · пробег {km(t.mileage)} · зарегистрирована {fmtDateTime(t.registered_at)}</span>
       </div>
       {t.reason && <p className="small muted">{t.reason}</p>}
+      {!t.work_type_id && <div className="alert alert-amber">Работа вписана вручную и не связана со справочником. Допуски к похожей работе из справочника здесь не используются. {canLink?'Выберите нужную запись ниже, чтобы применить её допуски.':'Связь можно изменить до начала работы; начатые и завершённые задания сохраняют историю.'}</div>}
+      {canLink ? <div className="form-grid" style={{marginBottom:16}}>
+        <Field label="Работа справочника" hint="Выберите точную запись: название, код и допуски" className="span-2">
+          <SearchSelect value={workId} onChange={selectWork} clearable={!t.work_type_id} groupBy="category" placeholder="Без связи со справочником"
+            options={(catalog.data||[]).filter(w=>w.applies_to==='any'||w.applies_to===t.vehicle_type).map(w=>({value:w.id,label:`${w.code} · ${w.name}`,category:w.category}))} />
+          <ErrorBox error={catalog.error} onRetry={catalog.reload} />
+        </Field>
+        {workId&&workId!==t.work_type_id&&<label className="check span-2"><input type="checkbox" checked={copyCatalog} onChange={e=>toggleCopy(e.target.checked)} /> Взять норму, цену и зарплату из справочника</label>}
+        {workId&&workId!==t.work_type_id&&!copyCatalog&&<p className="small muted span-2">Связь и допуски изменятся. Норма, цена, зарплата, описание и порядок работ сохранятся.</p>}
+        {selectedWork&&<p className="small muted span-2">Допущены: {selectedWork.eligibility?.employees.map(e=>e.name).join(', ')||'нет активных исполнителей'}</p>}
+      </div> : t.work_type_id ? <p className="small"><Link to={`/catalog?work_type_id=${t.work_type_id}`}>Работа справочника: {t.work_code||`ID ${t.work_type_id}`}</Link></p> : null}
       <div className="form-grid">
         <Field label="Приоритет">
           <select className="input" value={f.priority} onChange={set('priority')} disabled={!editable}>
@@ -289,18 +311,19 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
             <option value={3}>3 — регулировки после ремонта</option>
           </select>
         </Field>
-        <Field label="Норма, ч"><input className="input" type="number" step="0.05" value={f.hours} onChange={set('hours')} disabled={!editable} /></Field>
-        <Field label="Цена, ₽"><input className="input" type="number" value={f.price} onChange={set('price')} disabled={!editable} /></Field>
-        <Field label="ЗП, ₽"><input className="input" type="number" value={f.salary} onChange={set('salary')} disabled={!editable} /></Field>
+        <Field label="Норма, ч"><input className="input" type="number" step="0.05" value={f.hours} onChange={set('hours')} disabled={!editable||copyCatalog} /></Field>
+        <Field label="Цена, ₽"><input className="input" type="number" value={f.price} onChange={set('price')} disabled={!editable||copyCatalog} /></Field>
+        <Field label="ЗП, ₽"><input className="input" type="number" value={f.salary} onChange={set('salary')} disabled={!editable||copyCatalog} /></Field>
         <Field label="Комментарий" className="span-2"><input className="input" value={f.comment} onChange={set('comment')} disabled={!canPlan} /></Field>
       </div>
       <h4>Исполнитель и время</h4>
+      {emp&&!permitted.includes(emp)&&<div className="alert alert-amber">Текущий исполнитель не входит в список допуска выбранной работы. Выберите допущенного сотрудника или автоматическое назначение.</div>}
       <p className="small muted">По расписанию: {t.start_at ? `${fmtDateTime(t.start_at)} – ${fmtDateTime(t.end_at)}` : 'не поставлена'}{t.assigned_manual ? ' · исполнитель назначен вручную' : ' · назначено автоматически'}{t.locked ? ' · время зафиксировано' : ''}</p>
       {canReassign ? (
         <div className="form-grid">
           <Field label="Исполнитель" hint="Ручное назначение имеет приоритет над автоматическим">
             <SearchSelect value={emp} onChange={setEmp} clearable placeholder="Автоматически"
-              options={employees.filter((e) => e.active).map((e) => ({ value: e.id, label: `${e.name}${e.position ? ` — ${e.position}` : ''}` }))} />
+              options={employees.filter((e) => e.active && permitted.includes(e.id)).map((e) => ({ value: e.id, label: `${e.name}${e.position ? ` — ${e.position}` : ''}` }))} />
           </Field>
           <Field label="Начало (зафиксировать)" hint="Пусто — время подберёт планировщик">
             <div className="row gap-s">

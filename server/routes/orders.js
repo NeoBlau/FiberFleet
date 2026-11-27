@@ -243,7 +243,7 @@ export default function orderRoutes(db) {
     const t = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
     if (!t) throw notFound('Работа');
     const b = req.body || {};
-    const planFields = ['priority', 'deadline', 'hours', 'description', 'location', 'comment', 'price', 'salary', 'seq'];
+    const planFields = ['priority', 'deadline', 'hours', 'description', 'location', 'comment', 'price', 'salary', 'seq', 'work_type_id', 'use_catalog_values'];
     const reassign = b.employee_id !== undefined || b.start_at !== undefined || b.unlock !== undefined;
     if (planFields.some((f) => b[f] !== undefined) && !can(req.user, 'plan.write')) throw new HttpError(403, 'Недостаточно прав для корректировки плана');
     if (reassign && !can(req.user, 'tasks.reassign')) throw new HttpError(403, 'Переназначать задачи может администратор или оператор');
@@ -251,9 +251,34 @@ export default function orderRoutes(db) {
       throw bad('Работа уже закрыта');
     }
 
+    let linkedWork = null;
+    if (b.work_type_id !== undefined) {
+      if (b.version !== undefined && b.version !== t.updated_at) throw new HttpError(409,'Работа уже изменена. Обновите карточку перед выбором справочника');
+      if (t.status !== 'planned' || t.started_at || t.finished_at || t.actual_hours || t.elapsed_minutes > 0
+          || db.prepare('SELECT 1 FROM task_work_sessions WHERE task_id=? LIMIT 1').get(t.id)) {
+        throw bad('Связать со справочником можно только ещё не начатую плановую работу');
+      }
+      if (!['number','string'].includes(typeof b.work_type_id) || !Number.isSafeInteger(Number(b.work_type_id)) || Number(b.work_type_id) <= 0) throw bad('Выберите работу из справочника');
+      linkedWork = db.prepare('SELECT * FROM work_types WHERE id=? AND active=1').get(Number(b.work_type_id));
+      if (!linkedWork) throw bad('Работа справочника не найдена или отключена');
+      if (linkedWork.applies_to !== 'any' && linkedWork.applies_to !== t.vehicle_type) throw bad('Выбранная работа справочника не подходит для этого транспортного средства');
+      if (!ACTIVE.includes(db.prepare('SELECT status FROM repair_orders WHERE id=?').get(t.order_id)?.status)) throw bad('Ремонт закрыт');
+      const target = b.employee_id !== undefined ? Number(b.employee_id) || null : t.assigned_manual ? t.employee_id : null;
+      if (target) {
+        const {emps,access}=loadEmployees(db);
+        if (!eligibleEmployees(linkedWork,emps,access).some(e=>e.id===target)) {
+          throw bad('У выбранного исполнителя нет допуска к работе справочника. Выберите допущенного сотрудника или автоматическое назначение');
+        }
+      }
+    } else if (b.use_catalog_values) throw bad('Сначала выберите работу справочника');
+
     if(t.status==='in_progress' && b.employee_id!==undefined && Number(b.employee_id)!==t.employee_id) throw bad('Сначала приостановите работу, затем переназначьте сотрудника');
     const tx = db.transaction(() => {
       const set = {};
+      if (linkedWork) {
+        set.work_type_id = linkedWork.id;
+        if (!t.work_type_id && t.reason === 'Вписано вручную') set.reason = 'Внесено вручную, связано со справочником';
+      }
       if (b.priority !== undefined) {
         const p = Number(b.priority);
         if (!(p >= 1 && p <= 4)) throw bad('Приоритет: от 1 до 4');
@@ -271,14 +296,15 @@ export default function orderRoutes(db) {
           const e = db.prepare('SELECT id FROM employees WHERE id = ? AND active = 1').get(b.employee_id);
           if (!e) throw bad('Сотрудник не найден');
           const {emps,access}=loadEmployees(db);
-          const wt=t.work_type_id?db.prepare('SELECT * FROM work_types WHERE id=?').get(t.work_type_id):null;
-          if(!eligibleEmployees(wt,emps,access).some(emp=>emp.id===e.id)) throw bad('У сотрудника нет допуска к этой работе');
+          const wt=linkedWork || (t.work_type_id?db.prepare('SELECT * FROM work_types WHERE id=?').get(t.work_type_id):null);
+          if(!eligibleEmployees(wt,emps,access).some(emp=>emp.id===e.id)) throw bad(wt ? `У сотрудника нет допуска к работе «${wt.name}» (${wt.code})` : 'Работа вписана вручную без связи со справочником. Её отдельные допуски не применяются: выберите работу справочника или исполнителя с общим допуском');
           set.employee_id = e.id; set.assigned_manual = 1;
         } else {
           set.assigned_manual = 0;
           db.prepare('UPDATE schedule SET locked = 0 WHERE task_id = ?').run(t.id);
         }
       }
+      if (linkedWork && b.use_catalog_values) Object.assign(set,{hours:linkedWork.hours,price:linkedWork.price,salary:linkedWork.salary});
       if (Object.keys(set).length) {
         db.prepare(`UPDATE tasks SET ${Object.keys(set).map((k) => `${k} = @${k}`).join(', ')}, updated_at = @ts WHERE id = @id`)
           .run({ ...set, ts: nowIso(), id: t.id });
@@ -327,7 +353,7 @@ export default function orderRoutes(db) {
     if(status==='in_progress') {
       const {emps,access}=loadEmployees(db);
       const wt=t.work_type_id?db.prepare('SELECT * FROM work_types WHERE id=?').get(t.work_type_id):null;
-      if(!eligibleEmployees(wt,emps,access).some(e=>e.id===t.employee_id)) throw bad('Нельзя начать или продолжить работу: назначьте сотрудника с действующим допуском');
+      if(!eligibleEmployees(wt,emps,access).some(e=>e.id===t.employee_id)) throw bad(wt ? 'Нельзя начать или продолжить работу: назначьте сотрудника с действующим допуском' : 'Работа вписана вручную без связи со справочником. Свяжите её с нужной записью справочника или назначьте исполнителя с общим допуском');
     }
     const ts = req.body.at || nowIso();
     if (!Number.isFinite(new Date(ts).getTime())) throw bad('Некорректное время изменения статуса');
