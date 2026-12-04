@@ -4,6 +4,7 @@ import { generatePlan, validatePlan } from '../domain/planner.js';
 import { assignmentIssues, rebuildSchedule } from '../domain/scheduler.js';
 import { recordMileage } from '../domain/maintenance.js';
 import { bad, fmtDateTime, notFound } from '../util.js';
+import { catalogForManualWork } from '../domain/manual-catalog.js';
 
 export function nextOrderNumber(db) {
   const year = new Date().getFullYear();
@@ -29,15 +30,21 @@ export function previewPlan(db, input) {
   });
 }
 
-function insertTasks(db, orderId, tasks) {
+function insertTasks(db, orderId, tasks, user) {
   const ins = db.prepare(`INSERT INTO tasks(order_id, vehicle_type, vehicle_id, work_type_id, description, location, reason,
     source, seq, priority, deadline, hours, price, salary, mileage, status, registered_at)
     VALUES (@order_id, @vehicle_type, @vehicle_id, @work_type_id, @description, @location, @reason,
     @source, @seq, @priority, @deadline, @hours, @price, @salary, @mileage, 'planned', @registered_at)`);
   const ts = nowIso();
   for (const t of tasks) {
+    let workId = t.work_type_id;
+    if (!workId) {
+      const { work, created } = catalogForManualWork(db, t);
+      workId = work.id;
+      if (created) audit(db, user, 'work_type', work.id, 'create', `Из ремонта: ${work.name}`);
+    }
     ins.run({
-      order_id: orderId, vehicle_type: t.vehicle_type, vehicle_id: t.vehicle_id, work_type_id: t.work_type_id,
+      order_id: orderId, vehicle_type: t.vehicle_type, vehicle_id: t.vehicle_id, work_type_id: workId,
       description: t.description, location: t.location, reason: t.reason, source: t.source, seq: t.seq,
       priority: t.priority, deadline: t.deadline, hours: t.hours, price: t.price ?? null, salary: t.salary ?? null,
       mileage: t.mileage ?? null, registered_at: ts,
@@ -62,7 +69,7 @@ export function createOrder(db, input, user) {
       input.notes || null, user?.id ?? null,
     );
     const orderId = Number(res.lastInsertRowid);
-    insertTasks(db, orderId, plan.tasks);
+    insertTasks(db, orderId, plan.tasks, user);
     if (input.tractor_id && input.tractor_mileage) {
       recordMileage(db, { type: 'tractor', id: input.tractor_id, mileage: input.tractor_mileage, at: inspectedAt, source: 'defect', refId: orderId, userId: user?.id });
     }

@@ -9,6 +9,7 @@ import { audit, createOrder, loadOrder, previewPlan, refreshOrderState, replan }
 import { bad, HttpError, notFound, num } from '../util.js';
 
 import { setRepairPause, stopTaskClock } from '../services/repair-pause.js';
+import { catalogForManualWork } from '../domain/manual-catalog.js';
 
 const ACTIVE = ['planned', 'plan_error', 'approved', 'in_progress'];
 
@@ -237,6 +238,31 @@ export default function orderRoutes(db) {
     audit(db, req.user, 'task', id, 'create', wt.name);
     replan(db, o.id);
     res.status(201).json(loadOrder(db, o.id));
+  });
+
+  r.post('/tasks/:id/catalog', requirePerm('plan.write'), (req, res) => {
+    const t = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+    if (!t) throw notFound('Работа');
+    if (t.work_type_id) return res.json(loadOrder(db, t.order_id));
+    if (req.body?.version !== t.updated_at) throw new HttpError(409, 'Работа уже изменена. Обновите карточку перед добавлением в справочник');
+    if (t.status !== 'planned' || t.started_at || t.finished_at || t.actual_hours || t.elapsed_minutes > 0
+        || db.prepare('SELECT 1 FROM task_work_sessions WHERE task_id=? LIMIT 1').get(t.id)) {
+      throw bad('Добавить в справочник и связать можно только ещё не начатую плановую работу');
+    }
+    if (!ACTIVE.includes(db.prepare('SELECT status FROM repair_orders WHERE id=?').get(t.order_id)?.status)) throw bad('Ремонт закрыт');
+    db.transaction(() => {
+      const { work, created } = catalogForManualWork(db, t);
+      if (t.employee_id) {
+        const { emps, access } = loadEmployees(db);
+        if (!eligibleEmployees(work, emps, access).some(e => e.id === t.employee_id)) {
+          throw bad('У назначенного сотрудника нет допуска к работе справочника. Сначала выберите допущенного исполнителя или другую запись справочника');
+        }
+      }
+      db.prepare('UPDATE tasks SET work_type_id=?,updated_at=? WHERE id=?').run(work.id, nowIso(), t.id);
+      if (created) audit(db, req.user, 'work_type', work.id, 'create', `Из ремонта: ${work.name}`);
+      audit(db, req.user, 'task', t.id, 'catalog', `Связана со справочником: ${work.code} ${work.name}`);
+    })();
+    res.json(loadOrder(db, t.order_id));
   });
 
   r.put('/tasks/:id', (req, res) => {

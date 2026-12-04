@@ -158,7 +158,10 @@ test('работы, вписанные вручную (ТО и общий спи
   assert.ok(names.includes('Замена фильтра салона'));
   assert.ok(names.includes('Ремонт замка двери'));
   const door = r.data.tasks.find((x) => x.description === 'Ремонт замка двери');
-  assert.equal(door.work_type_id, null);
+  assert.ok(door.work_type_id, 'ручная работа сохранена в справочнике');
+  const entry=(await api('GET','/work-types')).data.find(w=>w.id===door.work_type_id);
+  assert.equal(entry.name, 'Ремонт замка двери');
+  assert.equal(entry.category, 'Дополнительные работы');
   assert.equal(door.hours, 1.5);
   assert.equal(door.price, 3960); // 1,5 н/ч × 2640 ₽
   assert.ok(door.employee_id, 'распределена на сотрудника');

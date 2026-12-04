@@ -621,13 +621,13 @@ function ManualWork({ onAdd }) {
     setName(''); setHours('1');
   };
   return (
-    <div className="manual-work">
+    <><div className="manual-work">
       <input className="input input-sm" placeholder="Вписать работу вручную…" value={name} onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} />
       <input className="input input-sm mm" type="number" step="0.1" inputMode="decimal" value={hours} onChange={(e) => setHours(e.target.value)} aria-label="Норма, ч" />
       <span className="small muted">ч</span>
       <Button size="sm" icon={Plus} onClick={add} disabled={!name.trim()}>Добавить</Button>
-    </div>
+    </div><p className="small muted">После сохранения ремонта ручная работа появится в справочнике. Точное совпадение названия и типа ТС используется повторно.</p></>
   );
 }
 

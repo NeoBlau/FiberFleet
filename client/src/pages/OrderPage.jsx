@@ -53,6 +53,7 @@ export default function OrderPage() {
   const recs = o.inspection?.recommendations || [];
 
   const setStatus = (t, status, extra = {}) => act(() => api.post(`/tasks/${t.id}/status`, { status, ...extra }, { label: `${t.description}: ${TASK_STATUS[status].label}` }), `${TASK_STATUS[status].label}`);
+  const saveCatalog = t => act(() => api.post(`/tasks/${t.id}/catalog`, { version: t.updated_at }, { label: `Добавить в справочник: ${t.description}` }), 'Работа сохранена в справочнике');
 
   return (
     <div className="page">
@@ -155,6 +156,7 @@ export default function OrderPage() {
                           {t.access_issue&&<div className="text-red small">{t.access_issue}</div>}
                           {t.elapsed_minutes > 0 && <div className="small text-green">Учтённое время: {hours(t.elapsed_minutes / 60)} ч</div>}
                           {t.reason && <div className="small muted reason">{t.reason}</div>}
+                          {!t.work_type_id && canPlan && t.status==='planned' && !t.started_at && !t.elapsed_minutes && !t.actual_hours && <Button size="sm" variant="ghost" disabled={busy} onClick={()=>saveCatalog(t)}>Добавить в справочник</Button>}
                           {t.comment && <div className="small">💬 {t.comment}</div>}
                         </td>
                         <td data-l="Исполнитель">{t.employee_name || <span className="text-red">не назначен</span>}{t.assigned_manual ? <span title="Назначен вручную"> <Lock size={12} /></span> : null}</td>
@@ -216,6 +218,7 @@ export default function OrderPage() {
           canPlan={canPlan} canReassign={canReassign && !closed} canStatus={canStatus}
           onClose={() => setTaskEdit(null)}
           onSave={(patch) => act(() => api.put(`/tasks/${taskEdit.id}`, patch, { label: `Изменение работы «${taskEdit.description}»` }), 'Сохранено')}
+          onCatalog={async () => { const r = await saveCatalog(o.tasks.find(t=>t.id===taskEdit.id)||taskEdit); if(r)setTaskEdit(null); }}
           onDelete={() => act(async () => { const r = await api.del(`/tasks/${taskEdit.id}`); setTaskEdit(null); return r; }, 'Работа удалена')}
           onStatus={(s) => setStatus(taskEdit, s)} />
       )}
@@ -229,7 +232,7 @@ export default function OrderPage() {
   );
 }
 
-function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus, onClose, onSave, onDelete, onStatus }) {
+function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus, onClose, onSave, onDelete, onStatus, onCatalog }) {
   const editable = canPlan && !['done', 'cancelled'].includes(t.status);
   const [f, setF] = useState({
     priority: t.priority, deadline: isoToInput(t.deadline), hours: t.hours, description: t.description, location: t.location || '',
@@ -248,11 +251,11 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
   const [emp, setEmp] = useState(t.employee_id);
   const [start, setStart] = useState(isoToInput(t.start_at));
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
-  const save = async () => {
+  const patchForSave = () => {
     const patch = {};
     if(canLink&&workId&&workId!==t.work_type_id){patch.work_type_id=workId;patch.use_catalog_values=copyCatalog;patch.version=t.updated_at;}
     if (Number(f.priority) !== t.priority) patch.priority = Number(f.priority);
-    if (inputToIso(f.deadline) !== t.deadline) patch.deadline = inputToIso(f.deadline);
+    if (f.deadline !== isoToInput(t.deadline)) patch.deadline = inputToIso(f.deadline);
     if (Number(f.hours) !== t.hours) patch.hours = Number(f.hours);
     if (f.description !== t.description) patch.description = f.description;
     if ((f.location || null) !== (t.location || null)) patch.location = f.location;
@@ -261,7 +264,12 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
     if (String(f.salary) !== String(t.salary ?? '')) patch.salary = f.salary;
     if (Number(f.seq) !== t.seq) patch.seq = Number(f.seq);
     if (canReassign && emp !== t.employee_id) patch.employee_id = emp;
-    if (canReassign && start && inputToIso(start) !== t.start_at) patch.start_at = inputToIso(start);
+    if (canReassign && start && start !== isoToInput(t.start_at)) patch.start_at = inputToIso(start);
+    return patch;
+  };
+  const hasEdits = Object.keys(patchForSave()).length > 0;
+  const save = async () => {
+    const patch = patchForSave();
     if (!Object.keys(patch).length) return onClose();
     setSaving(true);
     try{const result=await onSave(patch);if(result)onClose();}finally{setSaving(false);}
@@ -284,6 +292,7 @@ function TaskDialog({ task: t, order, employees, canPlan, canReassign, canStatus
       </div>
       {t.reason && <p className="small muted">{t.reason}</p>}
       {!t.work_type_id && <div className="alert alert-amber">Работа вписана вручную и не связана со справочником. Допуски к похожей работе из справочника здесь не используются. {canLink?'Выберите нужную запись ниже, чтобы применить её допуски.':'Связь можно изменить до начала работы; начатые и завершённые задания сохраняют историю.'}</div>}
+      {!t.work_type_id && canLink && <p><Button disabled={saving||hasEdits} onClick={async()=>{setSaving(true);try{await onCatalog();}finally{setSaving(false);}}}>Добавить в справочник</Button><span className="small muted"> Сохранится текущая норма, цена и зарплата. Изменения полей формы сначала сохраните.</span></p>}
       {canLink ? <div className="form-grid" style={{marginBottom:16}}>
         <Field label="Работа справочника" hint="Выберите точную запись: название, код и допуски" className="span-2">
           <SearchSelect value={workId} onChange={selectWork} clearable={!t.work_type_id} groupBy="category" placeholder="Без связи со справочником"

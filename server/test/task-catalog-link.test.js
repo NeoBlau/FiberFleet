@@ -8,7 +8,8 @@ async function custom(){
  const r=await api('POST','/orders',{tractor_id:tractor.id,defects:{custom:[{name:'Осмотр осей тягача',hours:1,vehicle_type:'tractor',priority:4}]}});
  assert.equal(r.status,201,JSON.stringify(r.data));
  const t=r.data.tasks.find(t=>t.description==='Осмотр осей тягача');
- db.prepare('UPDATE tasks SET price=2640,salary=666 WHERE id=?').run(t.id);
+ // Existing installations may contain manual tasks saved before automatic catalog registration.
+ db.prepare('UPDATE tasks SET work_type_id=NULL,price=2640,salary=666 WHERE id=?').run(t.id);
  return {order:r.data,task:db.prepare('SELECT * FROM tasks WHERE id=?').get(t.id)};
 }
 beforeEach(async()=>{
