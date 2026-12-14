@@ -312,8 +312,8 @@ function Seg({ value, onChange, options }) {
 }
 
 function AxleMap({ veh, axles, value, states = {}, onChange, label, measureField, measure = {}, onMeasure, min }) {
-  const toggle = (code) => onChange(value.includes(code) ? value.filter((x) => x !== code) : [...value, code]);
   const setState = (code, state) => onChange({ positions: state === 'defect' ? [...new Set([...value, code])] : value.filter((x) => x !== code), position_states: { ...states, [code]: state } });
+  const toggle = (code) => setState(code, value.includes(code) ? 'ok' : 'defect');
   const mm = (code) => measure[code]?.[measureField];
   return (
     <div className="axlemap">
@@ -458,7 +458,7 @@ function ItemRow({ item, ans, onChange, tractor, trailer, hint, damageZones, mai
     );
   } else if (item.kind === 'mileage') {
     const overdue = maint?.status === 'overdue';
-    const state = ans.state ?? (overdue ? 'defect' : null);
+    const state = ans.state ?? (overdue && maint?.work_type_id ? 'defect' : null);
     defect = state === 'defect';
     let remaining = maint?.remaining_km;
     if (maint?.next_km != null && mileageNow !== '' && mileageNow != null) remaining = maint.next_km - Number(mileageNow);
@@ -468,8 +468,9 @@ function ItemRow({ item, ans, onChange, tractor, trailer, hint, damageZones, mai
         {maint ? (
           <span className={cx('small', remaining != null && remaining <= 0 ? 'text-red' : 'muted')}>
             {maint.next_km != null ? `след. на ${km(maint.next_km)}` : ''}{remaining != null ? ` · ${remaining <= 0 ? 'просрочено на ' + km(-remaining) : 'осталось ' + km(remaining)}` : ''}{maint.estimated ? ' (оценка)' : ''}
+            {!maint.work_type_id && item.manualWork ? ' · работа не привязана — можно назначить кнопкой «Выполнить»' : ''}
           </span>
-        ) : <span className="muted small">нет правила ТО</span>}
+        ) : <span className="muted small">{item.manualWork ? 'Нет правила ТО — осмотр можно назначить кнопкой «Выполнить»' : 'нет правила ТО'}</span>}
       </div>
     );
   } else if (item.kind === 'positions') {
@@ -548,6 +549,8 @@ function ItemRow({ item, ans, onChange, tractor, trailer, hint, damageZones, mai
 
   const wide = ['positions', 'damage', 'measure', 'circuits', 'percent'].includes(item.kind);
   const pickedWorks = (ans.works || []).map((id) => catalog.find((w) => w.id === id)).filter(Boolean);
+  const legacyOperations = (item.operations || []).filter(o => o.wt && (ans.options || []).includes(o.wt));
+  const operationValue = ans.operation ?? (legacyOperations.length > 1 ? '' : legacyOperations[0]?.value ?? item.defaultOperation);
   return (
     <div className={cx('item', defect && (item.yesLabel ? 'item-service' : 'item-defect'), hint && !defect && 'item-hint', wide && 'item-wide')}>
       <div className="item-head">
@@ -588,6 +591,12 @@ function ItemRow({ item, ans, onChange, tractor, trailer, hint, damageZones, mai
         <div className="item-extra">
           {item.zone && <div className="zone"><MapPin size={14} /> {item.zone.replace('{pos}', (ans.positions || []).length ? 'отмеченные позиции' : 'узел')}</div>}
           {item.checks?.length > 0 && <div className="muted small">Проверить также: {item.checks.join('; ')}</div>}
+          {item.operations?.length > 0 && <Field label="Вид работы с суппортом" hint={item.operationHint}>
+            <select className="input" value={operationValue} onChange={e => onChange({ operation: e.target.value, options: (ans.options || []).filter(key => !item.operations.some(o => o.wt === key)) })}>
+              {!operationValue && <option value="" disabled>Выберите один вид ремонта</option>}
+              {item.operations.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </Field>}
           {item.options?.length > 0 && (
             <div className="opts">
               <span className="small muted">Добавить работы:</span>

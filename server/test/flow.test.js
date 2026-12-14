@@ -77,8 +77,9 @@ test('дефектовка → план ремонта, зоны осмотра,
   const prev = await api('POST', '/orders/preview', body);
   assert.equal(prev.status, 200);
   const names = prev.data.tasks.map((t) => t.description);
-  assert.ok(names.includes('С/у суппорта перед'), 'суппорт передней оси');
-  assert.ok(names.includes('Осмотр оси (суппорта, колодки,диски,амортизатора)'), 'связанная проверка оси');
+  assert.ok(names.includes('Полная переборка суппорта (внутренний механизм+направляющие, со снятием суппортов)'), 'ремонт суппорта передней оси');
+  assert.ok(!names.includes('С/у суппорта перед'), 'снятие/установка уже включены в полную переборку');
+  assert.ok(names.includes('Осмотр оси (суппорта, колодки,диски,амортизатора)'), 'самостоятельный осмотр по пробегу 157 тысяч');
   assert.ok(names.includes('Диагностика тормозов прицепа'), 'связанная проверка тормозов прицепа');
   assert.ok(names.includes('Выставление соосности балки'), 'соосность после сайлентблоков');
   assert.ok(names.includes('Мойка тягач'));
@@ -97,7 +98,7 @@ test('дефектовка → план ремонта, зоны осмотра,
   assert.ok(o.tasks.every((t) => t.employee_id && t.start_at), 'все работы распределены');
   // мойка раньше ремонта
   const wash = o.tasks.find((t) => t.description === 'Мойка тягач');
-  const caliper = o.tasks.find((t) => t.description === 'С/у суппорта перед');
+  const caliper = o.tasks.find((t) => t.description === 'Полная переборка суппорта (внутренний механизм+направляющие, со снятием суппортов)');
   assert.ok(wash.end_at <= caliper.start_at, 'мойка до ремонта');
   // допуск: компьютерная диагностика — только Чешуин (проверим через назначение диагностики электросистемы — «Все»)
   const emp = db.prepare('SELECT name FROM employees WHERE id = ?').get(caliper.employee_id);

@@ -2,7 +2,7 @@
 // приоритеты и сроки; проверка плана на противоречия.
 import { ITEMS, PRIORITIES, SECTIONS, parsePosition, positionLabel } from './checklist.js';
 import { vehicleMaintenance } from './maintenance.js';
-import { fmtDateTime } from '../util.js';
+import { bad, fmtDateTime } from '../util.js';
 import { getSettings } from '../settings.js';
 
 export function workTypeIndex(db) {
@@ -13,6 +13,20 @@ export function workTypeIndex(db) {
 }
 
 const axleLabel = (veh, axle) => `${veh === 'tractor' ? 'Тягач' : 'Прицеп'}, ось ${axle}`;
+
+// Old saved drafts used optional repair checkboxes; a repair is now one primary
+// operation, never an extra charge on top of removal/installation.
+function selectedOperation(item, ans) {
+  if (!item.operations?.length) return null;
+  if (ans.operation != null) {
+    const operation = item.operations.find(o => o.value === ans.operation);
+    if (!operation) throw bad(`Пункт «${item.label}»: выберите вид работы`);
+    return operation;
+  }
+  const legacy = item.operations.filter(o => o.wt && (ans.options || []).includes(o.wt));
+  if (legacy.length > 1) throw bad(`Пункт «${item.label}»: выберите один вид ремонта — со снятием или без снятия`);
+  return legacy[0] || item.operations.find(o => o.value === item.defaultOperation);
+}
 
 function isDefect(item, ans, maintByKey) {
   if (!ans) ans = {};
@@ -256,11 +270,27 @@ export function generatePlan(db, ctx) {
         let works;
         if (item.kind === 'mileage') {
           const st = maint[t.veh]?.[item.maint];
-          const wt = st?.work_type_id ? byId.get(st.work_type_id) : null;
-          if (!wt) { warnings.push(`Для «${item.label}» не задано правило ТО для этой марки — добавьте работу вручную`); continue; }
+          // Explicit inspection must work in existing databases without a linked
+          // maintenance rule. A configured rule still has priority, including an
+          // unavailable/inactive record: never silently substitute its permits.
+          const wt = st?.work_type_id ? byId.get(st.work_type_id)
+            : ans.state === 'defect' ? matchWorks(item, t.veh, vehicles[t.veh], t.axle).map(w => resolveWt(w.wt, item.label)).find(Boolean) : null;
+          if (!wt) {
+            warnings.push(st?.work_type_id
+              ? `Для «${item.label}» работа, связанная с правилом ТО, отсутствует или отключена — проверьте правило и справочник`
+              : item.works?.length && ans.state !== 'defect' ? `Для «${item.label}» правило ТО не связано с работой. Выберите «Выполнить» для отдельного назначения или настройте правило ТО`
+                : item.works?.length ? `Для «${item.label}» не найдена активная работа справочника — проверьте справочник`
+                : `Для «${item.label}» не задано правило ТО для этой марки — добавьте работу вручную`);
+            continue;
+          }
           works = [wt];
         } else {
-          works = matchWorks(item, t.veh, vehicles[t.veh], t.axle).map((w) => resolveWt(w.wt, item.label)).filter(Boolean);
+          const operation = selectedOperation(item, ans);
+          works = operation?.wt ? [resolveWt(operation.wt, item.label)].filter(Boolean)
+            : matchWorks(item, t.veh, vehicles[t.veh], t.axle).map((w) => resolveWt(w.wt, item.label)).filter(Boolean);
+          if (operation?.wt && works.some(w => w.applies_to !== 'any' && w.applies_to !== t.veh)) {
+            throw bad(`Пункт «${item.label}»: выбранная работа справочника не подходит для ${t.veh === 'trailer' ? 'прицепа' : 'тягача'}. Выберите другой вид работы или проверьте тип ТС в справочнике`);
+          }
           if (!works.length) {
             warnings.push(`Пункт «${item.label}» (${t.location || t.veh}): нет подходящей работы в справочнике — добавьте вручную`);
           }
@@ -270,6 +300,7 @@ export function generatePlan(db, ctx) {
         }
         // Дополнительные работы, отмеченные мастером в пункте
         for (const optKey of ans.options || []) {
+          if (item.operations?.some(o => o.wt === optKey)) continue;
           const wt = resolveWt(optKey, item.label);
           if (wt) addTask({ wt, veh: t.veh, location: t.location, reason: `${reason} (доп. работа)`, source: 'defect', seq: item.seq ?? 2, priority: item.priority });
         }

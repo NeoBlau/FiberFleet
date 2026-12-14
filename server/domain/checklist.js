@@ -115,6 +115,7 @@ export const SECTIONS = [
       },
       {
         id: 'eng_axle_inspection', label: 'Осмотр осей по пробегу', kind: 'mileage', maint: 'axle_inspection', priority: 2, seq: 2,
+        works: [{ wt: AXLE_INSPECTION }],
         zone: 'Осмотреть оси: суппорта, колодки, диски, амортизаторы и люфты ступиц',
       },
       {
@@ -185,12 +186,14 @@ export const SECTIONS = [
           { veh: 'trailer', wt: 'Тормозная система::С/у суппорта зад' },
         ],
         zone: '{pos}: снять колесо; ход суппорта на направляющих, пыльники, механизм подвода, равномерность износа колодок',
-        related: [{ wt: AXLE_INSPECTION, scope: 'axle', why: 'Неисправность суппорта — проверка оси (колодки, диски, ступичный подшипник, амортизатор)' }],
         checks: ['Ступичный подшипник (люфт) на этой оси', 'Перегрев диска (цвета побежалости)'],
         relatedItems: ['br_pads', 'br_discs'],
-        options: [
-          'Тормозная система::Полная переборка суппорта (внутренний механизм+направляющие, со снятием суппортов)',
-          'Тормозная система::Замена РМК (смазка, переборка внутреннего механизма без снятия суппорта)',
+        defaultOperation: 'repair',
+        operationHint: 'Ремонт со снятием уже включает снятие и установку. Осмотр оси назначается отдельно — по пробегу или по вашему выбору.',
+        operations: [
+          { value: 'repair', label: 'Ремонт со снятием — полная переборка', wt: 'Тормозная система::Полная переборка суппорта (внутренний механизм+направляющие, со снятием суппортов)' },
+          { value: 'repair_in_place', label: 'Ремонт без снятия — замена РМК', wt: 'Тормозная система::Замена РМК (смазка, переборка внутреннего механизма без снятия суппорта)' },
+          { value: 'remove_install', label: 'Только снятие и установка' },
         ],
       },
       {
@@ -473,6 +476,7 @@ export function referencedWorkKeys() {
     for (const w of item.works || []) keys.add(w.wt);
     for (const r of item.related || []) keys.add(r.wt);
     for (const o of item.options || []) keys.add(o);
+    for (const o of item.operations || []) if (o.wt) keys.add(o.wt);
   }
   return [...keys];
 }
@@ -489,7 +493,9 @@ export function publicTemplate() {
         noLabel: i.noLabel, yesLabel: i.yesLabel,
         vehicle: i.vehicle || s.vehicle || 'any', unit: i.unit, min: i.min, max: i.max, hint: i.hint,
         maint: i.maint, zone: i.zone, checks: i.checks || [], relatedItems: i.relatedItems || [],
+        manualWork: i.kind === 'mileage' && !!i.works?.length,
         options: i.options || [], circuits: i.circuits, maxDelta: i.maxDelta, padMin: i.padMin, discMin: i.discMin, warn: i.warn, measureField: i.measureField,
+        operations: i.operations, defaultOperation: i.defaultOperation, operationHint: i.operationHint,
       })),
     })),
   };
